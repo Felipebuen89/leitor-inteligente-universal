@@ -60,3 +60,6 @@ html.ios-device .ios-record-panel{display:block}
 .reprocess-select{margin-top:16px;background:#182d40;border-color:#728bab}
 .row-editor select{width:100%;padding:11px;border-radius:9px;background:#0f1e31;color:#f4f7fb;border:1px solid #41607d}
 @media(max-width:520px){.finance-kpis{grid-template-columns:1fr 1fr}.finance-kpis>div:first-child{grid-column:span 2}.finance-kpis strong{font-size:19px}}
+
+/* Exportação responsiva, inclusive PWA no iPhone. */
+.exports{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}.exports button{min-width:0;width:100%;white-space:normal;overflow-wrap:anywhere;padding:12px 8px}.approval label{cursor:pointer;min-height:44px;align-items:center}.approval input{flex:0 0 22px;width:22px;height:22px}.review-footer,.panel,.record,.stats>div{min-width:0}.review-footer [hidden],#downloadFallback[hidden]{display:none!important}@media(max-width:350px){.exports{grid-template-columns:1fr}}@media(min-width:650px){.exports{grid-template-columns:repeat(4,minmax(0,1fr))}}
