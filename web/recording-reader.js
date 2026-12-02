@@ -12,7 +12,7 @@
   if (!fileInput || !analyzeBtn || !selected || !status || !progressWrap || !progress || !progressText || !percent) return;
 
   const MAX_DURATION = 90, MAX_BYTES = 200 * 1024 * 1024;
-  const FRAME_INTERVAL = 2, MAX_FRAMES = 45;
+  const FRAME_INTERVAL = 0.5, MAX_FRAMES = 180;
   let pending = null, running = false, epoch = 0, video = null, currentURL = null;
 
   const say = (message, isError = false) => {
@@ -109,7 +109,7 @@
   }
 
   function paintFrame(canvas, context, element) {
-    const scale = Math.min(1, 1600 / Math.max(element.videoWidth, element.videoHeight));
+    const scale = Math.min(1, 2200 / Math.max(element.videoWidth, element.videoHeight));
     canvas.width = Math.max(1, Math.round(element.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(element.videoHeight * scale));
     context.drawImage(element, 0, 0, canvas.width, canvas.height);
@@ -121,7 +121,7 @@
     running = true;sync();
     progressWrap.hidden = false;
     progress.value = 0;percent.textContent = "0%";
-    let scanned = 0, newLines = 0, finished = false;
+    let scanned = 0, newLines = 0, finished = false, report = null;
     try {
       const handler = window.LeitorVideoAdapter;
       if (!handler?.consumeFrame) throw new Error("Motor de reconhecimento indisponível.");
@@ -129,10 +129,10 @@
       const element = await createVideo(file);
       if (epoch !== generation) return;
       const duration = element.duration;
-      // Amostragem visível: até 45 quadros, 1 a cada 2 s. Role devagar durante a gravação.
+      // Amostragem mais densa: até 180 quadros, um a cada 0,5 s.
       const positions = [];
       for (let t = 0; t < duration && positions.length < MAX_FRAMES; t += FRAME_INTERVAL)
-        positions.push(Math.min(Math.max(0, duration - 0.15), t + 0.5));
+        positions.push(Math.min(Math.max(0, duration - 0.15), t + 0.1));
       if (!positions.length) positions.push(0);
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -147,6 +147,7 @@
         if (epoch !== generation) return;
         scanned++;
         newLines += result.added || 0;
+        if(result.purchases!==undefined)report=result;
         const pct = Math.round((i + 1) / positions.length * 100);
         progress.value = pct;percent.textContent = pct + "%";
         await new Promise(resolve => setTimeout(resolve, 0));
@@ -154,7 +155,12 @@
       canvas.width = 0;canvas.height = 0;
       finished = true;
       say("Análise concluída: " + scanned + " quadros examinados, " + newLines +
-        " linhas adicionadas. Confira tudo em Registros. Quadros entre intervalos podem não ter sido lidos.");
+        " linhas adicionadas. "+(report&&(report.expected!=null||report.total!=null)
+          ?report.purchases+(report.expected!=null?" de "+report.expected:"")+" compras identificadas. "+
+            (report.total!=null?"Diferença para o total informado: "+(report.total-report.subtotal).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})+". ":"")+
+            ((report.expected!=null&&report.purchases!==report.expected)||(report.total!=null&&Math.round(report.total*100)!==Math.round(report.subtotal*100))
+              ?"ATENÇÃO: leitura incompleta ou divergente. Role mais devagar e tente novamente. ":"")
+          :"")+"Confira tudo em Registros. Quadros entre intervalos podem não ter sido lidos.");
       if (newLines && handler.openReview) handler.openReview();
     } catch (error) {
       if (epoch === generation) say("Não foi possível concluir: " + (error?.message || String(error)) +

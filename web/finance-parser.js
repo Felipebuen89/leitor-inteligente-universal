@@ -94,12 +94,26 @@
     if(y<2000||y>2100||m<1||m>12||d<1)return false;
     return d <= new Date(y,m,0).getDate();
   }
+  // Totais de pesquisa/fatura são referências de conferência, nunca compras.
+  function isSummary(line) {
+    const n=norm(line);
+    return /^(?:resultado\s+(?:da|de)\s+pesquisa|resultado\s+(?:da|de)\s+busca|total\s+(?:de|da|do|das|dos)\s+(?:compras|fatura|pesquisa|gastos|lancamentos)|valor\s+total|subtotal|saldo\s+(?:anterior|atual)|total\s*r?\s*s?\s*\d)/.test(n)
+      || /^\d+\s+(?:compras|lancamentos|resultados)(?:\s|$)/.test(n)
+      || /\b\d+\s+(?:compras|lancamentos)\b/.test(n)&&/\b(?:resultado|total|pesquisa)\b/.test(n);
+  }
+  function summary(line) {
+    if(!isSummary(line))return null;
+    const count=norm(line).match(/\b(\d+)\s+(?:compras|lancamentos|resultados)\b/);
+    const amount=money(line);
+    return {count:count?Number(count[1]):null,total:amount?number(amount):null};
+  }
   function parse(text) {
     const lines=String(text||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     const transactions=[], residual=[], exact=new Map();
-    let pending=null;
+    let pending=null, groupDate="";
     const isOverlay=s=>/^(?:[0-9: |©=]{1,20}|digite aqui|resposta gerada|lista completa|esses s[aã]o|somando|quer que eu|vencimento [eé]|compra [eé])/i.test(s);
     function finish(name,date,amount,original,conf,installment="",due="") {
+      if(isSummary(original)||isSummary(name)){residual.push(original);return;}
       const n=number(amount);
       if(n===null || !Number.isFinite(n) || Math.abs(n)>10000000){residual.push(original);return;}
       const clean=cleanStore(name||"");
@@ -131,19 +145,52 @@
     }
     for(let i=0;i<lines.length;i++){
       const line=lines[i];
+      if(isSummary(line)){
+        if(pending){residual.push(pending.raw);pending=null;}
+        residual.push(line);continue;
+      }
+      // Cabeçalho de data agrupando vários estabelecimentos, comum em extratos.
+      const standaloneDate=line.match(/^(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\s*$/);
+      if(standaloneDate){
+        if(pending&&!pending.date){pending.date=standaloneDate[1];pending.raw+="\n"+line;}
+        else {if(pending)residual.push(pending.raw);pending=null;groupDate=standaloneDate[1];}
+        continue;
+      }
       const full=traditional(line);
       if(full){
         if(pending){residual.push(pending.raw);pending=null;}
         finish(full.name,full.date,full.amount,full.raw,"Alta",full.installment);continue;
       }
+      // Nome e valor na mesma linha, com data agrupada ou explícita.
+      const direct=line.match(/^(.+?)\s+(?:R\s*[$S]\s*)?(-?\d[\d.]*,\d{2})\s*$/i);
+      if(direct&&!/\b(?:venc(?:imento)?|compra)\b/i.test(direct[1])){
+        let name=cleanStore(direct[1]),date=groupDate,installment="";
+        const d=name.match(dateRE);
+        if(d){date=d[1];name=cleanStore(name.replace(d[0],""));}
+        const p=name.match(/\s+(\d{1,2}\/\d{1,2})$/);
+        if(p){installment=p[1];name=name.slice(0,p.index);}
+        if(/[a-zà-ú]{2}/i.test(name)&&!isSummary(name)&&
+           (date||category(name)!=="Não identificado")){
+          if(pending){residual.push(pending.raw);pending=null;}
+          finish(name,date,direct[2],line,"Média",installment);continue;
+        }
+      }
       const header=merchantHeader(line);
       if(header){
         if(pending)residual.push(pending.raw);
         pending=header;
-        if(/(?:venc|R\s*[$S])/i.test(line)&&money(line)){
+        if(!pending.date&&groupDate)pending.date=groupDate;
+        if(money(line)){
           finish(header.name,header.date,money(line),line,"Alta","",dueDate(line));pending=null;
         }
         continue;
+      }
+      // Um nome sozinho pode preceder a data/valor. Sem data, só aceitar
+      // nomes de categoria reconhecida para não transformar a interface em compras.
+      if(!pending&&!money(line)&&!isOverlay(line)&&!/\b(?:vencimento|venc|parcelas?|fatura|total|saldo|limite|pesquisar|filtrar|cartao|cartão)\b/i.test(line)
+         &&/^[\p{L}][\p{L}\p{N}\s.'*&/-]{2,64}$/u.test(line)
+         &&(groupDate||category(line)!=="Não identificado")){
+        pending={name:cleanStore(line),date:groupDate,raw:line};continue;
       }
       const amount=money(line);
       const purchaseDate=(pending?.date||((dateOnly(line)||/\bcompra\b/i.test(line))?line.match(dateRE)?.[1]:""))||"";
@@ -169,5 +216,5 @@
     if(pending)residual.push(pending.raw);
     return {transactions,residual};
   }
-  window.LeitorFinance={parse,number,category,categories,purchaseKey};
+  window.LeitorFinance={parse,number,category,categories,purchaseKey,isSummary,summary};
 })();

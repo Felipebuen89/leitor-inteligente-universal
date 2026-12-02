@@ -47,7 +47,7 @@
     const s=line.replace(/\s+/g," ").trim();
     // Ex.: 03/10 POSTO COMBUSTIVEL R$ 180,00 ou 03/10/2026 Loja 2/10 123,45
     const m=s.match(/^(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\s+(.+?)\s+(?:R\$\s*)?(-?[\d.]+,\d{2})$/i);
-    if(!m)return null;
+    if(!m||window.LeitorFinance?.isSummary(s))return null;
     if(moneyToNumber(m[3])===null)return null;
     let descricao=m[2],parcelas="";
     const p=descricao.match(/\s+(\d{1,2}\/\d{1,2})$/);
@@ -79,7 +79,7 @@
     const parsed=finance?.parse(text),appointments=agenda?.parse(text);
     const financeCount=parsed?.transactions.length||0,agendaCount=appointments?.appointments.length||0;
     const mode=profile==="auto" ? (agendaCount>0&&agendaCount>=financeCount?"agenda":
-      financeCount>0?"fatura":classify(lines,"auto")) : profile;
+      financeCount>0||lines.some(l=>finance?.isSummary(l))?"fatura":classify(lines,"auto")) : profile;
     const out=[];
     if(mode==="fatura"&&finance){
       for(const t of parsed.transactions){
@@ -209,8 +209,15 @@
     const container=$("financeSummary"),categories=$("financeCategories"),hint=$("financeHint");
     if(!container||!categories||!hint)return;
     const entries=state.records.filter(r=>r.type==="fatura");
-    container.hidden=!entries.length;
-    if(!entries.length)return;
+    const references=new Map();
+    for(const r of state.records){
+      const ref=window.LeitorFinance?.summary(r.raw);
+      if(!ref)continue;
+      const old=references.get(r.source)||{};
+      references.set(r.source,{count:ref.count??old.count,total:ref.total??old.total});
+    }
+    container.hidden=!entries.length&&!references.size;
+    if(container.hidden)return;
     let sum=0,review=0,possibleDuplicates=0;
     const groups=new Map(),finance=window.LeitorFinance;
     for(const r of entries){
@@ -223,7 +230,7 @@
       if(category==="Não identificado"||!r.fields.data||r.confidence!=="Alta"||r.possibleValueConflict)review+=v;
     }
     $("financeTotal").textContent=moneyDisplay(sum);
-    $("financeCount").textContent=String(entries.length);
+    $("financeCount").textContent=String(entries.filter(r=>!r.duplicate).length);
     $("financeUnresolved").textContent=moneyDisplay(review);
     if($("financeWithoutFlags"))$("financeWithoutFlags").textContent=moneyDisplay(Math.max(0,sum-review));
     categories.replaceChildren();
@@ -236,7 +243,13 @@
     hint.textContent="Valores para conferir incluem categorias pendentes, OCR incerto e divergências, sem somar duas vezes. "+
       "Subtotal sem alerta não é fatura confirmada pelo banco. "+
       (possibleDuplicates?"Possíveis repetições fora da estimativa: "+moneyDisplay(possibleDuplicates)+". ":"")+
-      "Revise os itens marcados antes de aprovar.";
+      "Revise os itens marcados antes de aprovar."+[...references].map(([source,ref])=>{
+        const rows=entries.filter(r=>r.source===source&&!r.duplicate);
+        const subtotal=rows.reduce((s,r)=>s+(finance?.number(r.fields.valor)||0),0);
+        const countOK=ref.count==null||rows.length===ref.count;
+        const totalOK=ref.total==null||Math.round(subtotal*100)===Math.round(ref.total*100);
+        return " "+source+": "+rows.length+(ref.count!=null?" de "+ref.count:"")+" compras identificadas"+(ref.total!=null?"; total informado "+moneyDisplay(ref.total)+", diferença "+moneyDisplay(ref.total-subtotal):"")+". "+(countOK&&totalOK?"Conferência numérica compatível; revise o OCR.":"ATENÇÃO: leitura incompleta ou divergente. Grave novamente com rolagem mais lenta.") ;
+      }).join("");
   }
   function unapprove(){if($("downloadFallback"))$("downloadFallback").hidden=true;if(exportUrl){URL.revokeObjectURL(exportUrl);exportUrl=null;}state.approved=false;$("approval").checked=false;$("csvBtn").disabled=true;$("jsonBtn").disabled=true;const b=$("expensesCsvBtn");if(b)b.disabled=true;const a=$("agendaCsvBtn");if(a)a.disabled=true;}
   function addRecords(newRecords,source){
@@ -504,22 +517,48 @@
   function ingestRecognizedText(text,source,stillActive=()=>true){
     if(!stillActive())return {added:0,reason:"Leitura interrompida."};
     const lines=String(text||"").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
-    const cache=scannedSources.get(source)||{lines:[],seen:new Set()};
+    const cache=scannedSources.get(source)||{lines:[],seen:new Set(),frames:[]};
     let added=0;
     for(const line of lines){
       const normalized=line.toLocaleLowerCase("pt-BR").replace(/\s+/g," ").trim();
       if(!normalized||cache.seen.has(normalized))continue;
       cache.seen.add(normalized);cache.lines.push(line);added++;
     }
-    if(!added)return {added:0,reason:"Quadro repetido; nenhum texto novo."};
-    const rebuilt=makeRecords(cache.lines.join("\n"),source,$("profile").value);
+    const frame=lines.join("\n");
+    const newFrame=!cache.frames.includes(frame);
+    if(newFrame)cache.frames.push(frame);
+    if(!added&&!newFrame)return {added:0,reason:"Quadro repetido; nenhum texto novo."};
+    const profile=$("profile").value, finance=window.LeitorFinance;
+    const financeVideo=source.startsWith("Gravação: ")&&
+      (profile==="fatura"||(profile==="auto"&&cache.frames.some(f=>finance.parse(f).transactions.length||f.split("\n").some(finance.isSummary))));
+    let rebuilt;
+    if(financeVideo){
+      // Interpretar quadros completos: linhas repetidas de valor/data podem
+      // pertencer a compras diferentes. Nunca concatenar fragmentos distantes.
+      const unique=new Map();
+      const quality=r=>({Alta:3,"Média":2,Baixa:1}[r.confidence]||0)+(r.fields.vencimento?0.5:0);
+      for(const f of cache.frames){
+        for(const r of makeRecords(f,source,"fatura")){
+          const x=r.fields;
+          const tx=r.type==="fatura"&&finance.purchaseKey({date:x.data,name:x.descricao,amount:x.valor,installment:x.parcelas});
+          const k=tx?"fatura|"+tx:r.type+"|"+r.raw.toLocaleLowerCase("pt-BR").replace(/\s+/g," ").trim();
+          const old=unique.get(k);
+          if(!old||quality(r)>quality(old))unique.set(k,r);
+        }
+      }
+      rebuilt=[...unique.values()];
+    }else rebuilt=makeRecords(cache.lines.join("\n"),source,profile);
     if(!stillActive())return {added:0,reason:"Leitura interrompida."};
     const remaining=state.records.filter(r=>r.source!==source);
     if(remaining.length+rebuilt.length>MAX_ROWS)throw new Error("Limite de registros excedido. Exporte e inicie outra sessão.");
     scannedSources.set(source,cache);
     state.records=[...remaining,...rebuilt];state.sources.add(source);
     updateDuplicates();unapprove();render();
-    return {added,reason:added+" linha(s) novas; transações associadas por data e valor."};
+    const purchases=rebuilt.filter(r=>r.type==="fatura"&&!r.duplicate);
+    const reference=cache.lines.map(l=>finance?.summary(l)).filter(Boolean);
+    const expected=reference.find(r=>r.count!=null)?.count??null;
+    const total=reference.find(r=>r.total!=null)?.total??null;
+    return {added,reason:added+" linha(s) novas; transações associadas por data e valor.",purchases:purchases.length,expected,total,subtotal:purchases.reduce((s,r)=>s+(finance?.number(r.fields.valor)||0),0)};
   }
   window.LeitorCaptureAdapter={
     async consumeFrame(canvas,isStillActive=()=>true){

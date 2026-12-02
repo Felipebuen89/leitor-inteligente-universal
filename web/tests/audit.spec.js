@@ -283,3 +283,29 @@ test("CSV de compras continua sendo detectado sem interferência da agenda",asyn
   await page.locator("#approval").check();
   await expect(page.locator("#expensesCsvBtn")).toBeEnabled();
 });
+
+
+test("total da pesquisa não vira compra; divergência fica visível",async({page})=>{
+  await page.goto(APP);
+  const data="Resultado da pesquisa: R$ 11.122,77 (145 compras)\n02/12/2026\nPosto Shell R$ 80,00\nMercado R$ 20,00";
+  const parsed=await page.evaluate(t=>window.LeitorFinance.parse(t),data);
+  expect(parsed.transactions.map(t=>t.amount)).toEqual(["80,00","20,00"]);
+  expect(parsed.residual).toContain("Resultado da pesquisa: R$ 11.122,77 (145 compras)");
+  await page.locator("#fileInput").setInputFiles({name:"fatura-ficticia.txt",mimeType:"text/plain",buffer:Buffer.from(data)});
+  await page.locator("#processBtn").click();
+  await expect(page.locator("#financeCount")).toHaveText("2");
+  await expect(page.locator("#financeHint")).toContainText("2 de 145");
+  await expect(page.locator("#financeHint")).toContainText("leitura incompleta");
+  await page.locator("#approval").check();
+  const downloading=page.waitForEvent("download");
+  await page.locator("#expensesCsvBtn").click();
+  const dl=await downloading;
+  const content=await readFile(await dl.path(),"utf8");
+  expect(content).not.toContain("11122,77");
+});
+test("resumo isolado não gera lançamento financeiro",async({page})=>{
+  await page.goto(APP);
+  const result=await page.evaluate(()=>window.LeitorFinance.parse("Resultado da pesquisa: R$ 11.122,77 (145 compras)"));
+  expect(result.transactions).toHaveLength(0);
+  expect(result.residual).toHaveLength(1);
+});
