@@ -4,6 +4,7 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const MAX_FILES = 10, MAX_SIZE = 15*1024*1024, MAX_PAGES = 15, MAX_ROWS = 1200;
+  let exportUrl=null;
   const state = {pending:[],records:[],sources:new Set(),busy:false,approved:false,worker:null};
   const labels = {data:"Data da compra",descricao:"Estabelecimento",valor:"Valor (R$)",parcelas:"Parcelas",categoria:"Categoria",vencimento:"Vencimento",nome:"Nome",hora:"Horário",procedimento:"Procedimento",situacao:"Situação",texto:"Texto extraído"};
   const fields = {fatura:["data","descricao","valor","parcelas","categoria","vencimento"],agenda:["nome","data","hora","procedimento","situacao"],geral:["texto"]};
@@ -237,7 +238,7 @@
       (possibleDuplicates?"Possíveis repetições fora da estimativa: "+moneyDisplay(possibleDuplicates)+". ":"")+
       "Revise os itens marcados antes de aprovar.";
   }
-  function unapprove(){state.approved=false;$("approval").checked=false;$("csvBtn").disabled=true;$("jsonBtn").disabled=true;const b=$("expensesCsvBtn");if(b)b.disabled=true;const a=$("agendaCsvBtn");if(a)a.disabled=true;}
+  function unapprove(){if($("downloadFallback"))$("downloadFallback").hidden=true;if(exportUrl){URL.revokeObjectURL(exportUrl);exportUrl=null;}state.approved=false;$("approval").checked=false;$("csvBtn").disabled=true;$("jsonBtn").disabled=true;const b=$("expensesCsvBtn");if(b)b.disabled=true;const a=$("agendaCsvBtn");if(a)a.disabled=true;}
   function addRecords(newRecords,source){
     if(!newRecords.length)return;
     if(state.records.length+newRecords.length>MAX_ROWS)throw new Error("A sessão excederia "+MAX_ROWS+" linhas. Exporte a sessão atual antes de continuar.");
@@ -247,6 +248,30 @@
     unapprove();
     render();
   }
+  function visibleRecords(){
+    const hasStructured=state.records.some(r=>r.type==="fatura"||r.type==="agenda");
+    return state.records.map((r,i)=>({r,i})).filter(({r})=>
+      (!hasStructured||!$("onlyExpensesCheck")?.checked||r.type!=="geral")&&
+      (!$("onlyPendingCheck")?.checked||needsReview(r)));
+  }
+  function exportAllowed(kind){
+    if(!state.approved)return false;
+    const target=state.records.filter(r=>kind==="gastos"?r.type==="fatura":kind==="agenda"?r.type==="agenda":true);
+    const visible=new Set(visibleRecords().map(({r})=>r));
+    return target.length>0&&target.every(r=>visible.has(r));
+  }
+  function syncApproval(){
+    const shown=visibleRecords().length;
+    $("approval").disabled=!shown;
+    if(!shown){state.approved=false;$("approval").checked=false;}
+    const label=$("approvalText");
+    if(label)label.textContent=shown===state.records.length?"Conferi todos os registros e aprovo a exportação.":"Conferi os "+shown+" registros exibidos e aprovo a exportação.";
+    for(const [id,kind] of [["csvBtn","csv"],["jsonBtn","json"],["expensesCsvBtn","gastos"],["agendaCsvBtn","agenda"]]){
+      if($(id))$(id).disabled=!exportAllowed(kind);
+    }
+    const note=$("approvalScope");
+    if(note){note.hidden=shown===state.records.length;note.textContent="Há "+(state.records.length-shown)+" registros ocultos. Para CSV completo ou JSON, desmarque os filtros, confira todos e aprove novamente.";}
+  }
   function render(){
     $("countStat").textContent=state.records.length;
     $("tabCount").textContent=state.records.length;
@@ -254,20 +279,14 @@
     $("flagsStat").textContent=state.records.filter(r=>r.duplicate || needsReview(r)).length;
     if($("pendingCsvBtn"))$("pendingCsvBtn").disabled=!state.records.some(needsReview);
     if($("pendingFilterCount"))$("pendingFilterCount").textContent=state.records.filter(needsReview).length;
-    $("csvBtn").disabled=!(state.approved&&state.records.length);
-    $("jsonBtn").disabled=!(state.approved&&state.records.length);
-    if($("expensesCsvBtn"))$("expensesCsvBtn").disabled=!(state.approved&&state.records.some(r=>r.type==="fatura"));
-    if($("agendaCsvBtn"))$("agendaCsvBtn").disabled=!(state.approved&&state.records.some(r=>r.type==="agenda"));
+    syncApproval();
     $("reviewList").replaceChildren();
     renderFinanceSummary();
     if(!state.records.length){
       const d=document.createElement("div");d.className="empty";d.textContent="Nenhuma leitura nesta sessão. Importe arquivos ou carregue um exemplo fictício.";$("reviewList").appendChild(d);return;
     }
     const fragment=document.createDocumentFragment();
-    const hasFin=state.records.some(r=>r.type==="fatura");
-    const showing=state.records.map((r,i)=>({r,i})).filter(({r})=>
-      (!hasFin||!$("onlyExpensesCheck")?.checked||r.type==="fatura")&&
-      (!$("onlyPendingCheck")?.checked || needsReview(r))).slice(0,300);
+    const showing=visibleRecords();
     showing.forEach(({r,i})=>{
       const d=document.createElement("article");d.className="record";
       const head=document.createElement("div");head.className="record-top";
@@ -296,7 +315,7 @@
           }
           updateDuplicates();
           chip.textContent=r.duplicate?(r.possibleRepeat?"Possível repetição OCR":"Possível duplicidade"):r.possibleValueConflict?"Conferir valores":"Corrigido";
-          unapprove();renderFinanceSummary();
+          unapprove();syncApproval();renderFinanceSummary();
         });
         lbl.appendChild(input);editor.appendChild(lbl);
       }
@@ -312,20 +331,13 @@
       message.className="notice";message.textContent="Nenhum registro com pendência automática nesta sessão.";
       $("reviewList").appendChild(message);
     }
-    if(state.records.length>300){
-      const w=document.createElement("p");w.className="warning-text";w.textContent="Há mais de 300 registros nesta sessão. Divida os arquivos para revisar e exportar sem omissões."; $("reviewList").appendChild(w);
-      $("approval").disabled=true;
-    } else {$("approval").disabled=false;}
-    if($("onlyExpensesCheck")?.checked&&hasFin){
-      const muted=state.records.length-state.records.filter(r=>r.type==="fatura").length;
-      if(muted){const note=document.createElement("p");note.className="tiny";note.textContent=muted+" linhas de OCR não financeiro ocultas. Desmarque o filtro para conferir o texto original."; $("reviewList").appendChild(note);}
+    if(showing.length!==state.records.length){
+      const note=document.createElement("p");note.className="tiny";note.textContent=(state.records.length-showing.length)+" registros ocultos pelos filtros. Desmarque os filtros para conferir todos."; $("reviewList").appendChild(note);
     }
   }
   $("approval").addEventListener("change",e=>{
-    state.approved=!!(e.target.checked&&state.records.length&&state.records.length<=300);
-    $("csvBtn").disabled=!state.approved;$("jsonBtn").disabled=!state.approved;
-    if($("expensesCsvBtn"))$("expensesCsvBtn").disabled=!(state.approved&&state.records.some(r=>r.type==="fatura"));
-    if($("agendaCsvBtn"))$("agendaCsvBtn").disabled=!(state.approved&&state.records.some(r=>r.type==="agenda"));
+    state.approved=!!(e.target.checked&&visibleRecords().length);
+    syncApproval();
   });
   $("clearBtn").addEventListener("click",()=>{
     if(!state.records.length&&!state.pending.length)return;
@@ -338,13 +350,25 @@
     addRecords(makeRecords(demo,"EXEMPLO FICTÍCIO", "fatura"),"EXEMPLO FICTÍCIO");render();page("registros");
   });
   function download(filename,mime,text){
-    const a=document.createElement("a"),url=URL.createObjectURL(new Blob([text],{type:mime}));
-    a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),10000);
+    const blob=new Blob([text],{type:mime});
+    if(exportUrl)URL.revokeObjectURL(exportUrl);
+    exportUrl=URL.createObjectURL(blob);
+    const fallback=$("downloadFallback");
+    const link=$("downloadLink");
+    if(link&&fallback){link.href=exportUrl;link.download=filename;fallback.hidden=false;}
+    const a=document.createElement("a");a.href=exportUrl;a.download=filename;
+    const save=()=>{document.body.appendChild(a);a.click();a.remove();};
+    const ios=/iPad|iPhone|iPod/i.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+    if(ios&&typeof File==="function"&&navigator.share&&navigator.canShare){
+      try{const file=new File([blob],filename,{type:mime.split(";")[0]});
+        if(navigator.canShare({files:[file]})){navigator.share({files:[file]}).catch(()=>{if(fallback)fallback.scrollIntoView({block:"nearest"});});return;}
+      }catch(error){/* use direct download */}
+    }
+    save();
   }
   function csvField(v){let t=String(v??"");if(/^[\s]*[=+@\-\t\r]/.test(t))t="'"+t;return '"'+t.replace(/"/g,'""')+'"';}
   function exportData(kind){
-    if(!state.approved||!state.records.length)return;
+    if(!exportAllowed(kind))return;
     if(kind==="json"){
       download("leitura-universal.json","application/json;charset=utf-8",
         JSON.stringify({exportadoEm:new Date().toISOString(),registros:state.records},null,2));return;
@@ -374,12 +398,12 @@
     download("pendencias-do-leitor.csv","text/csv;charset=utf-8","\ufeff"+lines.join("\r\n"));
   }
   if($("pendingCsvBtn"))$("pendingCsvBtn").addEventListener("click",exportPending);
-  if($("onlyPendingCheck"))$("onlyPendingCheck").addEventListener("change",render);
+  if($("onlyPendingCheck"))$("onlyPendingCheck").addEventListener("change",()=>{unapprove();render();});
   $("csvBtn").addEventListener("click",()=>exportData("csv"));
   $("jsonBtn").addEventListener("click",()=>exportData("json"));
   if($("expensesCsvBtn"))$("expensesCsvBtn").addEventListener("click",()=>exportData("gastos"));
   if($("agendaCsvBtn"))$("agendaCsvBtn").addEventListener("click",()=>exportData("agenda"));
-  if($("onlyExpensesCheck"))$("onlyExpensesCheck").addEventListener("change",render);
+  if($("onlyExpensesCheck"))$("onlyExpensesCheck").addEventListener("change",()=>{unapprove();render();});
 
   function loadScript(url){
     return new Promise((resolve,reject)=>{
