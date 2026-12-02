@@ -59,13 +59,51 @@ test("limite de 1200 linhas bloqueia processamento parcial",async({page})=>{
   await page.getByRole("button",{name:/Registros/}).click();
   await expect(page.locator("#countStat")).toHaveText("0");
 });
-test("linhas acima de 300 exigem paginação e bloqueiam aprovação",async({page})=>{
+test("mais de 300 linhas não bloqueiam a revisão nem omitem registros",async({page})=>{
   await page.goto(APP);
-  const lines=Array.from({length:301},(_,i)=>"Linha fictícia "+(i+1)).join("\n");
+  const lines=Array.from({length:350},(_,i)=>"Linha fictícia "+(i+1)).join("\n");
+  await page.locator("#profile").selectOption("geral");
   await page.locator("#fileInput").setInputFiles({name:"teste.txt",mimeType:"text/plain",buffer:Buffer.from(lines)});
   await page.locator("#processBtn").click();
-  await expect(page.locator("#countStat")).toHaveText("301");
-  await expect(page.locator("#approval")).toBeDisabled();
+  await expect(page.locator("#countStat")).toHaveText("350");
+  await expect(page.locator(".record")).toHaveCount(350);
+  await page.locator("#approval").check();
+  await expect(page.locator("#csvBtn")).toBeEnabled();
+  const downloading=page.waitForEvent("download");
+  await page.locator("#csvBtn").click();
+  const dl=await downloading;
+  const content=await readFile(await dl.path(),"utf8");
+  expect(content).toContain("Linha fictícia 350");
+});
+test("354 registros, 350 ocultos: aprovação de compras e layout mobile",async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(APP);
+  await page.locator("#profile").selectOption("geral");
+  const lines=Array.from({length:350},(_,i)=>"Linha fictícia "+(i+1)).join("\n");
+  await page.locator("#fileInput").setInputFiles({name:"ruido.txt",mimeType:"text/plain",buffer:Buffer.from(lines)});
+  await page.locator("#processBtn").click();
+  await expect(page.locator("#countStat")).toHaveText("350");
+  page.once("dialog",d=>d.accept());
+  await page.locator("#demoBtn").click();
+  await expect(page.locator("#countStat")).toHaveText("354");
+  await expect(page.locator(".record")).toHaveCount(4);
+  await page.locator("#approval").check();
+  await expect(page.locator("#expensesCsvBtn")).toBeEnabled();
+  await expect(page.locator("#csvBtn")).toBeDisabled();
+  const downloading=page.waitForEvent("download");
+  await page.locator("#expensesCsvBtn").click();
+  const dl=await downloading;
+  const content=await readFile(await dl.path(),"utf8");
+  expect(content).toContain("EXEMPLO FICTÍCIO");
+  expect(content).not.toContain("Linha fictícia");
+  expect(content.split(/\r?\n/).filter(Boolean)).toHaveLength(5);
+  const dimensions=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth}));
+  expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width+1);
+  await page.locator("#onlyExpensesCheck").uncheck();
+  await expect(page.locator("#approval")).not.toBeChecked();
+  await expect(page.locator(".record")).toHaveCount(354);
+  await page.locator("#approval").check();
+  await expect(page.locator("#jsonBtn")).toBeEnabled();
 });
 test("apagar sessão remove dados sem perder navegação",async({page})=>{
   await page.goto(APP);await demo(page);
